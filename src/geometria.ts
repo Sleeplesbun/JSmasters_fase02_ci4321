@@ -91,6 +91,26 @@ export function buildBox(w: number, h: number, d: number): Geometry {
   return { vertices, uvs, indices };
 }
 
+// Caja para muros: mismos vértices que buildBox, pero con UV en unidades del mundo a lo largo.
+// En las caras laterales, u va de 0 a (largo de esa cara / anchoTile), así la textura se repite
+// en mosaico en vez de estirarse en muros largos; v va de 0 (abajo) a 1 (arriba) en toda la altura.
+// Arriba y abajo se repite en ambos ejes. Requiere la textura con gl.REPEAT.
+export function buildMuro(w: number, h: number, d: number, anchoTile: number): Geometry {
+  const caja = buildBox(w, h, d);
+  const uw = w / anchoTile; // repeticiones a lo largo de X
+  const ud = d / anchoTile; // repeticiones a lo largo de Z
+
+  caja.uvs = new Float32Array([
+    0, 0,  uw, 0,  uw, 1,  0, 1, // Frente (+Z): largo en X
+    0, 0,  uw, 0,  uw, 1,  0, 1, // Atrás (-Z): largo en X
+    0, 0,  ud, 0,  ud, 1,  0, 1, // Izquierda (-X): largo en Z
+    0, 0,  ud, 0,  ud, 1,  0, 1, // Derecha (+X): largo en Z
+    0, 0,  uw, 0,  uw, ud, 0, ud, // Arriba
+    0, 0,  uw, 0,  uw, ud, 0, ud, // Abajo
+  ]);
+  return caja;
+}
+
 // Esfera con coordenadas UV equirectangulares (objetivos, proyectil y skybox esférico si se usa).
 export function buildSphere(radius: number, latBands: number, lonBands: number): Geometry {
   const vertices: number[] = [];

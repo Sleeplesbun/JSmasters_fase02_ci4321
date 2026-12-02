@@ -10,6 +10,8 @@ export interface OpcionesTextura {
   filtro?: number;
   // true: gl.REPEAT (mosaico, UV fuera de [0,1] repiten la imagen). false: gl.CLAMP_TO_EDGE
   repetir?: boolean;
+  // true: genera mipmaps (versiones reducidas de la imagen) para que de lejos no "parpadee"
+  mipmaps?: boolean;
 }
 
 /**
@@ -22,7 +24,10 @@ export interface OpcionesTextura {
 function configurarMuestreo(gl: WebGL2RenderingContext, opciones: OpcionesTextura): void {
   const filtro = opciones.filtro ?? gl.LINEAR;
   const envoltura = opciones.repetir ? gl.REPEAT : gl.CLAMP_TO_EDGE;
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filtro);
+  // Con mipmaps, al alejarse se mezclan los dos niveles más cercanos (filtrado trilineal).
+  // MAG_FILTER solo acepta NEAREST o LINEAR, por eso los mipmaps van únicamente en MIN_FILTER.
+  const filtroMin = opciones.mipmaps ? gl.LINEAR_MIPMAP_LINEAR : filtro;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filtroMin);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filtro);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, envoltura);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, envoltura);
@@ -71,6 +76,7 @@ export function cargarTextura(
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, imagen);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    if (opciones.mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
     configurarMuestreo(gl, opciones);
   };
   imagen.onerror = () => {

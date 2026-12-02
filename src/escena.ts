@@ -4,8 +4,12 @@
 
 import { mat4, vec3 } from 'gl-matrix';
 import { ATTRIB, createFixedFunction, LIGHTING, TEXTURE_2D } from './vendor/ff/ff';
-import { Geometry, buildPlane, buildBox, buildSphere, buildQuad, buildWedge } from './geometria';
-import { crearTexturaColor, usarTextura } from './texturas';
+import { Geometry, buildPlane, buildBox, buildSphere, buildQuad, buildWedge, buildMuro } from './geometria';
+import { crearTexturaColor, cargarTextura, usarTextura } from './texturas';
+// Vite convierte cada import de imagen en su URL final (también funciona al hacer build)
+import urlSuelo from './assets/texturas/suelo.png';
+import urlMuro from './assets/texturas/muro.png';
+import urlCaja from './assets/texturas/caja.png';
 import { teclado, iniciarControles, sePresiono, finDeCuadro } from './controles';
 import { NodoEscena } from './arbol';
 import { TipoCamara, siguienteCamara, calcularVistaCamara } from './camaras';
@@ -114,6 +118,14 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     // Texturizado siempre activo: lo que no tenga imagen usa una textura blanca de 1×1
   ff.enable(TEXTURE_2D);
   const texturaBlanca = crearTexturaColor(gl);
+  
+  // Texturas del escenario. Suelo y muros se repiten en mosaico; las cajas usan la imagen entera.
+  const texSuelo = cargarTextura(gl, urlSuelo, { repetir: true, mipmaps: true });
+  const texMuro = cargarTextura(gl, urlMuro, { repetir: true, mipmaps: true });
+  const texCaja = cargarTextura(gl, urlCaja, { mipmaps: true });
+
+  // Blanco: la FF calcula texel × color, así las texturas a color se ven tal cual
+  const BLANCO: ColorRGBA = [1, 1, 1, 1];
   gl.enable(gl.DEPTH_TEST);
   gl.clearColor(0.05, 0.06, 0.13, 1.0);
 
@@ -129,7 +141,8 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   const TANQUE_AABB_TAMANO: [number, number, number] = [3.6, 1.5, 3.6];
 
   // ─── Geometrías en la GPU ───────────────────────────────────────────
-  const planoGeom = buildPlane(MITAD_TERRENO * 2, MITAD_TERRENO * 2, 16);
+  // 10 repeticiones en 80 unidades: cada baldosa de la cuadrícula de neón mide 8 × 8
+  const planoGeom = buildPlane(MITAD_TERRENO * 2, MITAD_TERRENO * 2, 10);
    const vaoSuelo = createVAO(gl, planoGeom);
 
   const cajaGeom = buildBox(1, 1, 1);
@@ -208,7 +221,7 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
 
   // 1. Suelo
   const nodoSuelo = raiz.agregarHijo(new NodoEscena('suelo'));
-  nodoSuelo.dibujar = crearDibujador(vaoSuelo, planoGeom.indices.length, () => [0.10, 0.11, 0.15, 1.0]);
+  nodoSuelo.dibujar = crearDibujador(vaoSuelo, planoGeom.indices.length, () => BLANCO, texSuelo);
 
   // 2. Obstáculos 3D (muros blindados indestructibles + cajas de carga destructibles)
   const configuracionObstaculos: {
@@ -235,27 +248,33 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   ];
 
   const obstaculos: Obstaculo[] = [];
+  // Cada repetición de muro.png cubre 4 unidades de largo (la altura siempre la cubre entera)
+  const ANCHO_TILE_MURO = 4;
   const nodoGrupoObstaculos = raiz.agregarHijo(new NodoEscena('obstaculos'));
 
-  configuracionObstaculos.forEach((cfg, idx) => {
+    configuracionObstaculos.forEach((cfg, idx) => {
     const centro: [number, number, number] = [cfg.x, cfg.tamano[1] / 2, cfg.z];
     const nodoObs = nodoGrupoObstaculos.agregarHijo(new NodoEscena(`obstaculo_${idx}`));
     nodoObs.posicion = [...centro];
 
     const mallaCuerpo = nodoObs.agregarHijo(new NodoEscena(`obs_cuerpo_${idx}`));
-    mallaCuerpo.escala = [...cfg.tamano];
-    const colorBase: ColorRGBA = cfg.destructible
-      ? [0.78, 0.36, 0.08, 1.0]
-      : [0.18, 0.21, 0.27, 1.0];
-    mallaCuerpo.dibujar = dibujarCaja(() => colorBase);
 
-    const mallaFranja = nodoObs.agregarHijo(new NodoEscena(`obs_franja_${idx}`));
-    mallaFranja.posicion = [0, cfg.tamano[1] / 2 - 0.14, 0];
-    mallaFranja.escala = [cfg.tamano[0] + 0.06, 0.14, cfg.tamano[2] + 0.06];
-    const colorFranja: ColorRGBA = cfg.destructible
-      ? [0.98, 0.85, 0.12, 1.0]
-      : [0.0, 0.82, 0.95, 1.0];
-    mallaFranja.dibujar = dibujarCaja(() => colorFranja);
+    if (cfg.destructible) {
+      // Caja de carga: cubo unitario escalado; la imagen completa va en cada cara
+      mallaCuerpo.escala = [...cfg.tamano];
+      mallaCuerpo.dibujar = dibujarCaja(() => BLANCO, texCaja);
+    } else {
+      // Muro: geometría propia con su tamaño real, para que la textura se repita sin estirarse
+      const muroGeom = buildMuro(cfg.tamano[0], cfg.tamano[1], cfg.tamano[2], ANCHO_TILE_MURO);
+      const vaoMuro = createVAO(gl, muroGeom);
+      mallaCuerpo.dibujar = crearDibujador(vaoMuro, muroGeom.indices.length, () => BLANCO, texMuro);
+
+      // Tapa de neón cian sobre el muro
+      const mallaFranja = nodoObs.agregarHijo(new NodoEscena(`obs_franja_${idx}`));
+      mallaFranja.posicion = [0, cfg.tamano[1] / 2 - 0.14, 0];
+      mallaFranja.escala = [cfg.tamano[0] + 0.06, 0.14, cfg.tamano[2] + 0.06];
+      mallaFranja.dibujar = dibujarCaja(() => [0.0, 0.82, 0.95, 1.0]);
+    }
 
     obstaculos.push({
       centro,
