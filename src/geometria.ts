@@ -134,3 +134,40 @@ export function buildSphere(radius: number, latBands: number, lonBands: number):
     indices: new Uint16Array(indices),
   };
 }
+
+
+// Cuña/rampa blindada de 8 triángulos: alta atrás (+Z) y afilada al frente (-Z).
+export function buildWedge(w: number, h: number, d: number): Geometry {
+  const x = w / 2, y = h / 2, z = d / 2;
+
+  const vertices = new Float32Array([
+    // Base (-Y)
+    -x, -y, -z,   x, -y, -z,   x, -y,  z,  -x, -y,  z,
+    // Cara trasera (+Z)
+    -x, -y,  z,   x, -y,  z,   x,  y,  z,  -x,  y,  z,
+    // Pendiente superior/frontal
+    -x, -y, -z,  -x,  y,  z,   x,  y,  z,   x, -y, -z,
+    // Triángulo izquierdo (-X)
+    -x, -y, -z,  -x, -y,  z,  -x,  y,  z,
+    // Triángulo derecho (+X)
+     x, -y,  z,   x, -y, -z,   x,  y,  z,
+  ]);
+
+  const uvs = new Float32Array([
+    0, 0,  1, 0,  1, 1,  0, 1, // Base
+    0, 0,  1, 0,  1, 1,  0, 1, // Trasera
+    0, 0,  0, 1,  1, 1,  1, 0, // Pendiente
+    0, 0,  1, 0,  1, 1,        // Izquierda
+    0, 0,  1, 0,  0, 1,        // Derecha
+  ]);
+
+  const indices = new Uint16Array([
+     0,  1,  2,   0,  2,  3, // Base
+     4,  5,  6,   4,  6,  7, // Trasera
+     8,  9, 10,   8, 10, 11, // Pendiente
+    12, 13, 14,              // Izquierda
+    15, 16, 17,              // Derecha
+  ]);
+
+  return { vertices, uvs, indices };
+}

@@ -1,12 +1,81 @@
 // src/escena.ts
-// Fase 2 - Etapa 1: Árbol de escena enario, movimiento completo del tanque (WASD + torreta)
-// y gravedad al salir de los límites del terreno.
+// Fase 2: Hovertank low-poly, paletas con V, 3 cámaras con C, HUD 2D ortográfico,
+// obstáculos 3D con colisiones AABB, música de fondo (M) y puntero láser balístico (L).
 
 import { mat4, vec3 } from 'gl-matrix';
 import { ATTRIB, createFixedFunction, LIGHTING } from './vendor/ff/ff';
-import { buildPlane, buildBox, buildSphere } from './geometria';
+import { buildPlane, buildBox, buildSphere, buildQuad, buildWedge } from './geometria';
 import { teclado, iniciarControles, sePresiono, finDeCuadro } from './controles';
 import { NodoEscena } from './arbol';
+import { TipoCamara, siguienteCamara, calcularVistaCamara } from './camaras';
+import { AABB, crearAABB, colisionAABB, colisionEsferaAABB } from './colisiones';
+import { iniciarMusica, alternarMusica } from './audio';
+import { crearSistemaLaser } from './laser';
+
+type ColorRGBA = [number, number, number, number];
+
+interface PaletaTanque {
+  nombre: string;
+  primario: ColorRGBA;
+  primarioClaro: ColorRGBA;
+  primarioOscuro: ColorRGBA;
+  secundario: ColorRGBA;
+  acento: ColorRGBA;
+  neon: ColorRGBA;
+  propulsor: ColorRGBA;
+}
+
+interface Obstaculo {
+  centro: [number, number, number];
+  tamano: [number, number, number];
+  caja: AABB;
+  destructible: boolean;
+  activo: boolean;
+  nodo: NodoEscena;
+}
+
+const PALETAS_TANQUE: PaletaTanque[] = [
+  {
+    nombre: 'TACTICO NOMADA',
+    primario: [0.33, 0.40, 0.39, 1.0],
+    primarioClaro: [0.43, 0.50, 0.48, 1.0],
+    primarioOscuro: [0.22, 0.27, 0.27, 1.0],
+    secundario: [0.13, 0.15, 0.17, 1.0],
+    acento: [0.58, 0.50, 0.38, 1.0],
+    neon: [0.08, 0.88, 0.96, 1.0],
+    propulsor: [0.95, 0.45, 0.12, 1.0],
+  },
+  {
+    nombre: 'MILITECH ARENA',
+    primario: [0.43, 0.37, 0.30, 1.0],
+    primarioClaro: [0.54, 0.47, 0.38, 1.0],
+    primarioOscuro: [0.28, 0.24, 0.20, 1.0],
+    secundario: [0.15, 0.15, 0.14, 1.0],
+    acento: [0.76, 0.68, 0.52, 1.0],
+    neon: [0.98, 0.72, 0.18, 1.0],
+    propulsor: [0.95, 0.35, 0.10, 1.0],
+  },
+  {
+    nombre: 'CALLEJERO NEON',
+    primario: [0.92, 0.85, 0.08, 1.0],
+    primarioClaro: [0.99, 0.93, 0.22, 1.0],
+    primarioOscuro: [0.64, 0.58, 0.06, 1.0],
+    secundario: [0.11, 0.12, 0.17, 1.0],
+    acento: [0.20, 0.22, 0.28, 1.0],
+    neon: [0.0, 0.94, 1.0, 1.0],
+    propulsor: [1.0, 0.08, 0.45, 1.0],
+  },
+  {
+    nombre: 'CORPO CARMESI',
+    primario: [0.64, 0.10, 0.16, 1.0],
+    primarioClaro: [0.78, 0.15, 0.21, 1.0],
+    primarioOscuro: [0.40, 0.07, 0.11, 1.0],
+    secundario: [0.10, 0.10, 0.12, 1.0],
+    acento: [0.30, 0.31, 0.35, 1.0],
+    neon: [1.0, 0.22, 0.22, 1.0],
+    propulsor: [1.0, 0.52, 0.08, 1.0],
+  },
+];
 
 function createVAO(gl: WebGL2RenderingContext, vertices: Float32Array, indices: Uint16Array) {
   const vao = gl.createVertexArray()!;
@@ -34,15 +103,18 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   const ff = createFixedFunction(gl, { debug: true });
   ff.disable(LIGHTING);
   gl.enable(gl.DEPTH_TEST);
-  gl.clearColor(0.53, 0.81, 0.92, 1.0);
+  gl.clearColor(0.05, 0.06, 0.13, 1.0);
 
   // ─── Constantes del mundo ───────────────────────────────────────────
-  const MITAD_TERRENO = 40; // El mapa mide 80x80 (-40 a +40 en X y Z)
-  const RADIO_BALA = 0.3;
+  const MITAD_TERRENO = 40;
+  const RADIO_BALA = 0.28;
   const RADIO_OBJETIVO = 1.5;
   const GRAVEDAD = 9.8;
   const FUERZAS = [0, 14, 19, 24];
   const PASO_FISICA = 1 / 120;
+
+  // Dimensiones de la caja AABB del tanque (base cuadrada para girar sin engancharse)
+  const TANQUE_AABB_TAMANO: [number, number, number] = [3.6, 1.5, 3.6];
 
   // ─── Geometrías en la GPU ───────────────────────────────────────────
   const planoGeom = buildPlane(MITAD_TERRENO * 2, MITAD_TERRENO * 2, 16);
@@ -51,11 +123,15 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   const cajaGeom = buildBox(1, 1, 1);
   const vaoCaja = createVAO(gl, cajaGeom.vertices, cajaGeom.indices);
 
+  const cunaGeom = buildWedge(1, 1, 1);
+  const vaoCuna = createVAO(gl, cunaGeom.vertices, cunaGeom.indices);
+
   const esferaGeom = buildSphere(1, 20, 20);
   const vaoEsfera = createVAO(gl, esferaGeom.vertices, esferaGeom.indices);
 
-  // Helper de dibujo reutilizable para nodos hoja
-  type ColorRGBA = [number, number, number, number];
+  const quadGeom = buildQuad(1, 1);
+  const vaoQuad = createVAO(gl, quadGeom.vertices, quadGeom.indices);
+
   function crearDibujador(vao: WebGLVertexArrayObject, count: number, obtenerColor: () => ColorRGBA) {
     return (matrizMundo: mat4) => {
       ff.setModelMatrix(matrizMundo);
@@ -65,15 +141,21 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     };
   }
 
+  const dibujarCaja = (obtenerColor: () => ColorRGBA) =>
+    crearDibujador(vaoCaja, cajaGeom.indices.length, obtenerColor);
+  const dibujarCuna = (obtenerColor: () => ColorRGBA) =>
+    crearDibujador(vaoCuna, cunaGeom.indices.length, obtenerColor);
+  const dibujarEsfera = (obtenerColor: () => ColorRGBA) =>
+    crearDibujador(vaoEsfera, esferaGeom.indices.length, obtenerColor);
+
   // ─── Estado del juego ───────────────────────────────────────────────
   let tanqueX = 0;
   let tanqueY = 0;
   let tanqueZ = 15;
-  let anguloCuerpo = 0;    // radianes (0 apunta hacia -Z)
-  let anguloTorreta = 0;   // radianes relativos al cuerpo
-  let canonAngle = 25;     // grados (5° a 85°)
+  let anguloCuerpo = 0;
+  let anguloTorreta = 0;
+  let canonAngle = 20;
 
-  // Estado de caída al salirse del terreno (punto extra)
   let cayendo = false;
   let velocidadY = 0;
 
@@ -81,9 +163,20 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   let balaDisponible = true;
   let puntaje = 0;
   let acumulador = 0;
+  let reloj = 0;
 
-  const BARRA_APAGADA: ColorRGBA = [0.0, 0.3, 0.0, 1.0];
-  const BARRA_ENCENDIDA: ColorRGBA = [0.4, 1.0, 0.4, 1.0];
+  let indicePaleta = 0;
+  let camaraActual: TipoCamara = 'TERCERA_PERSONA';
+  const posCamara = vec3.create();
+
+  const paletaActual = () => PALETAS_TANQUE[indicePaleta];
+
+  const COLOR_FUERZA_APAGADA: ColorRGBA = [0.12, 0.15, 0.24, 0.85];
+  const COLORES_FUERZA_ACTIVA: ColorRGBA[] = [
+    [0.0, 0.94, 1.0, 1.0],
+    [0.98, 0.92, 0.06, 1.0],
+    [1.0, 0.15, 0.35, 1.0],
+  ];
 
   const bala = {
     p0: vec3.create(),
@@ -92,109 +185,319 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     pos: vec3.create(),
   };
 
-  // ─── Construcción del Árbol de Escena 3D ────────────────────────────
-  const raiz = new NodoEscena('raiz');
+  // ─── Árbol de Escena 3D ─────────────────────────────────────────────
+  const raiz = new NodoEscena('raiz_3d');
 
   // 1. Suelo
   const nodoSuelo = raiz.agregarHijo(new NodoEscena('suelo'));
-  nodoSuelo.dibujar = crearDibujador(vaoSuelo, planoGeom.indices.length, () => [0.55, 0.27, 0.07, 1.0]);
+  nodoSuelo.dibujar = crearDibujador(vaoSuelo, planoGeom.indices.length, () => [0.10, 0.11, 0.15, 1.0]);
 
-  // 2. Objetivos flotantes
-  const datosObjetivos: { pos: [number, number, number]; vivo: boolean; nodo: NodoEscena }[] = [
-    { pos: [-12, 4, -5], vivo: true, nodo: new NodoEscena('objetivo_1') },
-    { pos: [10, 6, -15], vivo: true, nodo: new NodoEscena('objetivo_2') },
-    { pos: [0, 8, -28],  vivo: true, nodo: new NodoEscena('objetivo_3') },
+  // 2. Obstáculos 3D (muros blindados indestructibles + cajas de carga destructibles)
+  const configuracionObstaculos: {
+    x: number;
+    z: number;
+    tamano: [number, number, number];
+    destructible: boolean;
+  }[] = [
+    // Muros tácticos indestructibles
+    { x: -10, z: 5,   tamano: [8, 2.8, 1.8],  destructible: false },
+    { x:  12, z: 4,   tamano: [1.8, 2.8, 9],  destructible: false },
+    { x:   0, z: -8,  tamano: [10, 3.0, 2.0], destructible: false },
+    { x: -20, z: -14, tamano: [2.2, 4.0, 12], destructible: false },
+    { x:  22, z: -18, tamano: [12, 3.5, 2.2], destructible: false },
+    { x: -16, z: 22,  tamano: [9, 2.6, 2.0],  destructible: false },
+    { x:  18, z: 22,  tamano: [2.0, 2.6, 8],  destructible: false },
+
+    // Cajas de suministros destructibles con el proyectil (+50 pts)
+    { x:  -5, z: 5,   tamano: [2.4, 2.4, 2.4], destructible: true },
+    { x:   6, z: 10,  tamano: [2.4, 2.4, 2.4], destructible: true },
+    { x:  -9, z: -14, tamano: [2.6, 2.6, 2.6], destructible: true },
+    { x:  10, z: -6,  tamano: [2.6, 2.6, 2.6], destructible: true },
+    { x:   0, z: -18, tamano: [2.8, 2.8, 2.8], destructible: true },
+  ];
+
+  const obstaculos: Obstaculo[] = [];
+  const nodoGrupoObstaculos = raiz.agregarHijo(new NodoEscena('obstaculos'));
+
+  configuracionObstaculos.forEach((cfg, idx) => {
+    const centro: [number, number, number] = [cfg.x, cfg.tamano[1] / 2, cfg.z];
+    const nodoObs = nodoGrupoObstaculos.agregarHijo(new NodoEscena(`obstaculo_${idx}`));
+    nodoObs.posicion = [...centro];
+
+    const mallaCuerpo = nodoObs.agregarHijo(new NodoEscena(`obs_cuerpo_${idx}`));
+    mallaCuerpo.escala = [...cfg.tamano];
+    const colorBase: ColorRGBA = cfg.destructible
+      ? [0.78, 0.36, 0.08, 1.0]
+      : [0.18, 0.21, 0.27, 1.0];
+    mallaCuerpo.dibujar = dibujarCaja(() => colorBase);
+
+    const mallaFranja = nodoObs.agregarHijo(new NodoEscena(`obs_franja_${idx}`));
+    mallaFranja.posicion = [0, cfg.tamano[1] / 2 - 0.14, 0];
+    mallaFranja.escala = [cfg.tamano[0] + 0.06, 0.14, cfg.tamano[2] + 0.06];
+    const colorFranja: ColorRGBA = cfg.destructible
+      ? [0.98, 0.85, 0.12, 1.0]
+      : [0.0, 0.82, 0.95, 1.0];
+    mallaFranja.dibujar = dibujarCaja(() => colorFranja);
+
+    obstaculos.push({
+      centro,
+      tamano: cfg.tamano,
+      caja: crearAABB(centro, cfg.tamano),
+      destructible: cfg.destructible,
+      activo: true,
+      nodo: nodoObs,
+    });
+  });
+
+  // 3. Drones objetivo
+  const datosObjetivos: {
+    posBase: [number, number, number];
+    pos: [number, number, number];
+    vivo: boolean;
+    nodo: NodoEscena;
+  }[] = [
+    { posBase: [-12, 4.5, -5], pos: [-12, 4.5, -5], vivo: true, nodo: new NodoEscena('dron_1') },
+    { posBase: [14, 6.0, -15], pos: [14, 6.0, -15], vivo: true, nodo: new NodoEscena('dron_2') },
+    { posBase: [0, 8.0, -28],  pos: [0, 8.0, -28],  vivo: true, nodo: new NodoEscena('dron_3') },
   ];
 
   for (const obj of datosObjetivos) {
     obj.nodo.posicion = [...obj.pos];
     obj.nodo.escala = [RADIO_OBJETIVO, RADIO_OBJETIVO, RADIO_OBJETIVO];
-    obj.nodo.dibujar = crearDibujador(vaoEsfera, esferaGeom.indices.length, () => [0.9, 0.3, 0.1, 1.0]);
+    obj.nodo.dibujar = dibujarEsfera(() => [1.0, 0.22, 0.26, 1.0]);
     raiz.agregarHijo(obj.nodo);
   }
 
-  // 3. Bala en vuelo (independiente del tanque)
+  // 4. Proyectil en vuelo
   const nodoBalaVuelo = raiz.agregarHijo(new NodoEscena('bala_vuelo'));
   nodoBalaVuelo.escala = [RADIO_BALA, RADIO_BALA, RADIO_BALA];
   nodoBalaVuelo.visible = false;
-  nodoBalaVuelo.dibujar = crearDibujador(vaoEsfera, esferaGeom.indices.length, () => [0.05, 0.05, 0.05, 1.0]);
+  nodoBalaVuelo.dibujar = dibujarEsfera(() => paletaActual().neon);
 
-  // 4. Tanque (jerarquía: tanque → chasis + torreta → cañón → puntaCanon → balaReposo)
+  // 5. Hovertank
   const nodoTanque = raiz.agregarHijo(new NodoEscena('tanque'));
 
-  // Base del chasis (más larga en Z para distinguir frente/atrás)
-  const mallaChasis = nodoTanque.agregarHijo(new NodoEscena('chasis_base'));
-  mallaChasis.posicion = [0, 0.3, 0];
-  mallaChasis.escala = [2.4, 0.6, 3.2];
-  mallaChasis.dibujar = crearDibujador(vaoCaja, cajaGeom.indices.length, () => [0.2, 0.2, 0.2, 1.0]);
-
-  // Detalle frontal (visor/parachoques para identificar el frente del chasis)
-  const mallaFrente = nodoTanque.agregarHijo(new NodoEscena('chasis_frente'));
-  mallaFrente.posicion = [0, 0.45, -1.55];
-  mallaFrente.escala = [1.8, 0.25, 0.25];
-  mallaFrente.dibujar = crearDibujador(vaoCaja, cajaGeom.indices.length, () => [0.45, 0.45, 0.45, 1.0]);
-
-  // Indicador de fuerza en la parte trasera del chasis
-  for (let i = 0; i < 3; i++) {
-    const barra = nodoTanque.agregarHijo(new NodoEscena(`barra_chasis_${i}`));
-    barra.posicion = [0.9, 0.68 + i * 0.2, 1.55];
-    barra.escala = [0.4, 0.12, 0.06];
-    barra.dibujar = crearDibujador(
-      vaoCaja,
-      cajaGeom.indices.length,
-      () => (i < nivelFuerza ? BARRA_ENCENDIDA : BARRA_APAGADA),
-    );
+  function agregarPieza(
+    padre: NodoEscena,
+    nombre: string,
+    forma: 'caja' | 'cuna',
+    pos: [number, number, number],
+    esc: [number, number, number],
+    obtenerColor: () => ColorRGBA,
+    rot: [number, number, number] = [0, 0, 0],
+  ) {
+    const n = padre.agregarHijo(new NodoEscena(nombre));
+    n.posicion = pos;
+    n.escala = esc;
+    n.rotacion = rot;
+    n.dibujar = forma === 'caja' ? dibujarCaja(obtenerColor) : dibujarCuna(obtenerColor);
+    return n;
   }
 
-  // Torreta / cabeza (gira 360° en Y independiente del chasis)
+  for (const lado of [-1, 1]) {
+    agregarPieza(nodoTanque, `ponton_cuerpo_${lado}`, 'caja',
+      [lado * 1.12, 0.46, -0.15], [1.02, 0.42, 3.4], () => paletaActual().primario);
+    agregarPieza(nodoTanque, `ponton_punta_${lado}`, 'cuna',
+      [lado * 1.12, 0.46, -2.35], [1.02, 0.42, 1.0], () => paletaActual().primarioClaro);
+    agregarPieza(nodoTanque, `ponton_faldon_${lado}`, 'caja',
+      [lado * 1.68, 0.40, -0.25], [0.16, 0.30, 3.1], () => paletaActual().primarioOscuro);
+    agregarPieza(nodoTanque, `ponton_riel_${lado}`, 'caja',
+      [lado * 1.77, 0.46, -0.25], [0.05, 0.07, 2.4], () => paletaActual().acento);
+    agregarPieza(nodoTanque, `ponton_placa_${lado}`, 'caja',
+      [lado * 1.10, 0.70, -0.35], [0.70, 0.06, 2.0], () => paletaActual().secundario);
+    agregarPieza(nodoTanque, `faro_${lado}`, 'caja',
+      [lado * 1.12, 0.31, -2.84], [0.38, 0.08, 0.08], () => paletaActual().neon);
+
+    for (const zPod of [-1.25, 0.90]) {
+      agregarPieza(nodoTanque, `hover_pod_${lado}_${zPod}`, 'caja',
+        [lado * 1.12, 0.19, zPod], [0.76, 0.14, 0.95], () => paletaActual().secundario);
+      agregarPieza(nodoTanque, `hover_glow_${lado}_${zPod}`, 'caja',
+        [lado * 1.12, 0.11, zPod], [0.52, 0.04, 0.65], () => paletaActual().neon);
+    }
+
+    agregarPieza(nodoTanque, `escape_${lado}`, 'caja',
+      [lado * 0.70, 0.76, 2.18], [0.62, 0.26, 0.10], () => paletaActual().propulsor);
+  }
+
+  agregarPieza(nodoTanque, 'casco_central', 'caja',
+    [0, 0.42, 0.20], [1.32, 0.36, 3.2], () => paletaActual().primarioOscuro);
+  agregarPieza(nodoTanque, 'nariz_central', 'cuna',
+    [0, 0.40, -1.70], [1.04, 0.30, 0.65], () => paletaActual().secundario);
+  agregarPieza(nodoTanque, 'glacis_central', 'cuna',
+    [0, 0.80, -0.45], [1.26, 0.42, 2.05], () => paletaActual().primarioClaro);
+  agregarPieza(nodoTanque, 'motor_trasero', 'caja',
+    [0, 0.74, 1.55], [2.25, 0.54, 1.22], () => paletaActual().primarioOscuro);
+  agregarPieza(nodoTanque, 'motor_tapa', 'caja',
+    [0, 1.03, 1.60], [1.65, 0.08, 0.95], () => paletaActual().secundario);
+
+  // Torreta
   const nodoTorreta = nodoTanque.agregarHijo(new NodoEscena('torreta'));
-  nodoTorreta.posicion = [0, 0.95, 0];
+  nodoTorreta.posicion = [0, 1.16, 0.52];
 
-  const mallaTorreta = nodoTorreta.agregarHijo(new NodoEscena('torreta_malla'));
-  mallaTorreta.escala = [1.4, 0.7, 1.5];
-  mallaTorreta.dibujar = crearDibujador(vaoCaja, cajaGeom.indices.length, () => [0.35, 0.35, 0.35, 1.0]);
+  agregarPieza(nodoTorreta, 'torreta_base', 'caja',
+    [0, 0, 0], [1.35, 0.42, 1.45], () => paletaActual().secundario);
+  agregarPieza(nodoTorreta, 'torreta_frente', 'cuna',
+    [0, -0.02, -1.00], [1.05, 0.38, 0.56], () => paletaActual().primario);
+  agregarPieza(nodoTorreta, 'torreta_cupula', 'caja',
+    [0.20, 0.27, 0.16], [0.60, 0.14, 0.60], () => paletaActual().primarioClaro);
 
-  // Cañón (pivota en X en la cara frontal de la torreta)
+  for (const lado of [-1, 1]) {
+    agregarPieza(nodoTorreta, `torreta_pod_${lado}`, 'caja',
+      [lado * 0.82, 0.02, 0.12], [0.30, 0.32, 1.08], () => paletaActual().primario);
+  }
+  agregarPieza(nodoTorreta, 'torreta_optica', 'caja',
+    [-0.82, 0.04, -0.44], [0.16, 0.14, 0.08], () => paletaActual().neon);
+
+  // Cañón + emisor láser coaxial
   const nodoCanon = nodoTorreta.agregarHijo(new NodoEscena('canon'));
-  nodoCanon.posicion = [0, 0.05, -0.75];
+  nodoCanon.posicion = [0, 0.02, -0.92];
 
-  const mallaCanon = nodoCanon.agregarHijo(new NodoEscena('canon_tubo'));
-  mallaCanon.posicion = [0, 0, -1.5];
-  mallaCanon.escala = [0.35, 0.35, 3.0];
-  mallaCanon.dibujar = crearDibujador(vaoCaja, cajaGeom.indices.length, () => [0.15, 0.15, 0.15, 1.0]);
+  agregarPieza(nodoCanon, 'canon_base', 'caja',
+    [0, 0, -0.45], [0.34, 0.30, 0.90], () => paletaActual().secundario);
+  agregarPieza(nodoCanon, 'canon_tubo', 'caja',
+    [0, 0, -1.70], [0.18, 0.18, 2.40], () => [0.12, 0.13, 0.15, 1.0]);
+  agregarPieza(nodoCanon, 'canon_boca', 'caja',
+    [0, 0, -2.90], [0.26, 0.24, 0.22], () => paletaActual().acento);
+  agregarPieza(nodoCanon, 'canon_coaxial', 'caja',
+    [0.22, -0.02, -1.15], [0.07, 0.07, 1.45], () => [0.18, 0.19, 0.22, 1.0]);
 
-  // Barras de fuerza sobre el tubo del cañón
+  // Lente luminoso en la punta del emisor coaxial
+  const nodoPuntaLaser = nodoCanon.agregarHijo(new NodoEscena('punta_laser'));
+  nodoPuntaLaser.posicion = [0.22, -0.02, -1.90];
+  agregarPieza(nodoPuntaLaser, 'laser_lente', 'caja',
+    [0, 0, 0], [0.08, 0.08, 0.06], () => paletaActual().neon);
+
+  const laser = crearSistemaLaser(raiz, dibujarCaja, dibujarEsfera);
+
   for (let i = 0; i < 3; i++) {
-    const barra = nodoCanon.agregarHijo(new NodoEscena(`barra_canon_${i}`));
-    barra.posicion = [0, 0.22, -0.9 - i * 0.6];
-    barra.escala = [0.1, 0.1, 0.4];
-    barra.dibujar = crearDibujador(
-      vaoCaja,
-      cajaGeom.indices.length,
-      () => (i < nivelFuerza ? BARRA_ENCENDIDA : BARRA_APAGADA),
-    );
+    agregarPieza(nodoCanon, `barra_canon_${i}`, 'caja',
+      [0, 0.16, -0.75 - i * 0.48], [0.10, 0.06, 0.34],
+      () => (i < nivelFuerza ? COLORES_FUERZA_ACTIVA[i] : COLOR_FUERZA_APAGADA));
   }
 
-  // Punta del cañón (escala 1:1 para leer posición y dirección exactas al disparar y en cámara 1ra persona)
   const nodoPuntaCanon = nodoCanon.agregarHijo(new NodoEscena('punta_canon'));
-  nodoPuntaCanon.posicion = [0, 0, -3.0 - RADIO_BALA];
+  nodoPuntaCanon.posicion = [0, 0, -3.05 - RADIO_BALA];
 
   const mallaBalaReposo = nodoPuntaCanon.agregarHijo(new NodoEscena('bala_reposo'));
   mallaBalaReposo.escala = [RADIO_BALA, RADIO_BALA, RADIO_BALA];
-  mallaBalaReposo.dibujar = crearDibujador(vaoEsfera, esferaGeom.indices.length, () => [0.05, 0.05, 0.05, 1.0]);
+  mallaBalaReposo.dibujar = dibujarEsfera(() => paletaActual().neon);
+
+  // ─── Árbol de Interfaz 2D (Cámara Ortográfica) ──────────────────────
+  const raizHUD = new NodoEscena('raiz_hud');
+
+  const nodoMira = raizHUD.agregarHijo(new NodoEscena('mira_crosshair'));
+  const COLOR_MIRA_CRUZ: ColorRGBA = [0.0, 0.94, 1.0, 0.95];
+  const COLOR_MIRA_CORCHETE: ColorRGBA = [0.98, 0.92, 0.06, 0.9];
+
+  const partesCruz: { pos: [number, number, number]; esc: [number, number, number] }[] = [
+    { pos: [0,  12, 0], esc: [2, 10, 1] },
+    { pos: [0, -12, 0], esc: [2, 10, 1] },
+    { pos: [-12, 0, 0], esc: [10, 2, 1] },
+    { pos: [ 12, 0, 0], esc: [10, 2, 1] },
+    { pos: [  0, 0, 0], esc: [3,  3, 1] },
+  ];
+  partesCruz.forEach((p, i) => {
+    const n = nodoMira.agregarHijo(new NodoEscena(`mira_cruz_${i}`));
+    n.posicion = p.pos;
+    n.escala = p.esc;
+    n.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => COLOR_MIRA_CRUZ);
+  });
+
+  const partesCorchete: { pos: [number, number, number]; esc: [number, number, number] }[] = [
+    { pos: [-34,   0, 0], esc: [2, 34, 1] },
+    { pos: [-29,  16, 0], esc: [10, 2, 1] },
+    { pos: [-29, -16, 0], esc: [10, 2, 1] },
+    { pos: [ 34,   0, 0], esc: [2, 34, 1] },
+    { pos: [ 29,  16, 0], esc: [10, 2, 1] },
+    { pos: [ 29, -16, 0], esc: [10, 2, 1] },
+  ];
+  partesCorchete.forEach((p, i) => {
+    const n = nodoMira.agregarHijo(new NodoEscena(`mira_corchete_${i}`));
+    n.posicion = p.pos;
+    n.escala = p.esc;
+    n.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => COLOR_MIRA_CORCHETE);
+  });
+
+  const nodoFuerzaHUD = raizHUD.agregarHijo(new NodoEscena('hud_potencia'));
+
+  const hudPanelFondo = nodoFuerzaHUD.agregarHijo(new NodoEscena('hud_potencia_fondo'));
+  hudPanelFondo.escala = [176, 66, 1];
+  hudPanelFondo.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => [0.04, 0.05, 0.11, 0.72]);
+
+  const hudBordeSup = nodoFuerzaHUD.agregarHijo(new NodoEscena('hud_potencia_borde_sup'));
+  hudBordeSup.posicion = [0, 32, 0];
+  hudBordeSup.escala = [176, 2, 1];
+  hudBordeSup.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => [0.0, 0.94, 1.0, 0.95]);
+
+  const hudBordeInf = nodoFuerzaHUD.agregarHijo(new NodoEscena('hud_potencia_borde_inf'));
+  hudBordeInf.posicion = [0, -32, 0];
+  hudBordeInf.escala = [176, 2, 1];
+  hudBordeInf.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => [0.0, 0.94, 1.0, 0.95]);
+
+  const hudAcentoIzq = nodoFuerzaHUD.agregarHijo(new NodoEscena('hud_potencia_acento_izq'));
+  hudAcentoIzq.posicion = [-86, 0, 0];
+  hudAcentoIzq.escala = [4, 66, 1];
+  hudAcentoIzq.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => [0.98, 0.92, 0.06, 0.95]);
+
+  const alturasBarrasHUD = [20, 31, 42];
+  const xBarrasHUD = [-42, 4, 50];
+  for (let i = 0; i < 3; i++) {
+    const h = alturasBarrasHUD[i];
+    const barraHUD = nodoFuerzaHUD.agregarHijo(new NodoEscena(`hud_barra_potencia_${i}`));
+    barraHUD.posicion = [xBarrasHUD[i], -21 + h / 2, 0];
+    barraHUD.escala = [36, h, 1];
+    barraHUD.dibujar = crearDibujador(
+      vaoQuad,
+      quadGeom.indices.length,
+      () => (i < nivelFuerza ? COLORES_FUERZA_ACTIVA[i] : COLOR_FUERZA_APAGADA),
+    );
+  }
+
+  // ─── Matrices reutilizables ─────────────────────────────────────────
+  const proj3D = mat4.create();
+  const view3D = mat4.create();
+  const projHUD = mat4.create();
+  const viewHUD = mat4.create();
 
   // ─── Lógica del juego ───────────────────────────────────────────────
+  function resolverColisionesTanque() {
+    for (const obs of obstaculos) {
+      if (!obs.activo) continue;
+      const cajaTanque = crearAABB(
+        [tanqueX, tanqueY + TANQUE_AABB_TAMANO[1] / 2, tanqueZ],
+        TANQUE_AABB_TAMANO,
+      );
+      const [hayColision, empuje] = colisionAABB(cajaTanque, obs.caja);
+      if (hayColision) {
+        tanqueX += empuje[0];
+        tanqueZ += empuje[2];
+      }
+    }
+  }
+
   function sincronizarNodosTanque() {
+    const hoverOffset = cayendo ? 0 : Math.sin(reloj * 3.0) * 0.05;
+
     nodoTanque.posicion[0] = tanqueX;
-    nodoTanque.posicion[1] = tanqueY;
+    nodoTanque.posicion[1] = tanqueY + hoverOffset;
     nodoTanque.posicion[2] = tanqueZ;
     nodoTanque.rotacion[1] = anguloCuerpo;
 
     nodoTorreta.rotacion[1] = anguloTorreta;
     nodoCanon.rotacion[0] = canonAngle * (Math.PI / 180);
 
-    mallaBalaReposo.visible = balaDisponible;
+    mallaBalaReposo.visible = balaDisponible && camaraActual !== 'PRIMERA_PERSONA';
     nodoBalaVuelo.visible = !balaDisponible;
+  }
+
+  function actualizarDrones() {
+    datosObjetivos.forEach((obj, idx) => {
+      if (!obj.vivo) return;
+      const offsetY = Math.sin(reloj * 2.2 + idx * 1.7) * 0.4;
+      obj.pos[1] = obj.posBase[1] + offsetY;
+      obj.nodo.posicion[1] = obj.pos[1];
+      obj.nodo.rotacion[1] = reloj * 1.2 + idx;
+    });
   }
 
   function reiniciarJuego() {
@@ -203,7 +506,7 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     tanqueZ = 15;
     anguloCuerpo = 0;
     anguloTorreta = 0;
-    canonAngle = 25;
+    canonAngle = 20;
     cayendo = false;
     velocidadY = 0;
     nivelFuerza = 1;
@@ -213,7 +516,14 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
 
     for (const obj of datosObjetivos) {
       obj.vivo = true;
+      obj.pos = [...obj.posBase];
+      obj.nodo.posicion = [...obj.posBase];
       obj.nodo.visible = true;
+    }
+
+    for (const obs of obstaculos) {
+      obs.activo = true;
+      obs.nodo.visible = true;
     }
   }
 
@@ -224,7 +534,6 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   }
 
   function disparar() {
-    // Usamos directamente la matrizMundo ya actualizada del nodo punta_canon
     const m = nodoPuntaCanon.matrizMundo;
     mat4.getTranslation(bala.p0, m);
 
@@ -246,6 +555,7 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
       bala.t += PASO_FISICA;
       posicionBala(bala.t, bala.pos);
 
+      // 1. Impacto contra drones objetivo (esfera vs esfera)
       for (const obj of datosObjetivos) {
         if (!obj.vivo) continue;
         const d2 = vec3.squaredDistance(bala.pos, obj.pos);
@@ -259,6 +569,23 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
         }
       }
 
+      // 2. Impacto contra obstáculos 3D (esfera vs AABB)
+      if (!balaDisponible) {
+        for (const obs of obstaculos) {
+          if (!obs.activo) continue;
+          if (colisionEsferaAABB(bala.pos, RADIO_BALA, obs.caja)) {
+            if (obs.destructible) {
+              obs.activo = false;
+              obs.nodo.visible = false;
+              puntaje += 50;
+            }
+            balaDisponible = true;
+            break;
+          }
+        }
+      }
+
+      // 3. Impacto contra el suelo o caída fuera del terreno
       const sobreTerreno =
         Math.abs(bala.pos[0]) <= MITAD_TERRENO && Math.abs(bala.pos[2]) <= MITAD_TERRENO;
 
@@ -273,6 +600,8 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   }
 
   iniciarControles();
+  // Si dejaste el mp3 directo en public/ en vez de public/audio/, cambia la ruta a './arasaka.mp3'
+  iniciarMusica('./audio/arasaka.mp3', 0.35);
 
   // ─── Ciclo principal ────────────────────────────────────────────────
   let ultimo = performance.now();
@@ -280,6 +609,7 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   function loop(ahora: number) {
     const dt = Math.min((ahora - ultimo) / 1000, 0.1);
     ultimo = ahora;
+    reloj += dt;
 
     if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
       canvas.width = canvas.clientWidth;
@@ -289,10 +619,10 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     // ─── Controles del tanque ───
-    const VEL_AVANCE = 14;         // unidades/s
-    const VEL_GIRO_CUERPO = 1.8;   // rad/s
-    const VEL_GIRO_TORRETA = 2.0;  // rad/s
-    const VEL_ELEVACION = 75;      // grados/s
+    const VEL_AVANCE = 14;
+    const VEL_GIRO_CUERPO = 1.8;
+    const VEL_GIRO_TORRETA = 2.0;
+    const VEL_ELEVACION = 75;
 
     if (!cayendo) {
       if (teclado.A) anguloCuerpo += VEL_GIRO_CUERPO * dt;
@@ -310,7 +640,8 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
         tanqueZ -= dirZ * VEL_AVANCE * dt;
       }
 
-      // Verificar si salió del borde del terreno (punto extra de gravedad)
+      resolverColisionesTanque();
+
       if (Math.abs(tanqueX) > MITAD_TERRENO || Math.abs(tanqueZ) > MITAD_TERRENO) {
         cayendo = true;
         velocidadY = 0;
@@ -323,7 +654,6 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
       }
     }
 
-    // Rotación independiente de la torreta y elevación del cañón
     if (teclado.Izquierda) anguloTorreta += VEL_GIRO_TORRETA * dt;
     if (teclado.Derecha) anguloTorreta -= VEL_GIRO_TORRETA * dt;
 
@@ -335,9 +665,13 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     if (sePresiono('Digit2')) nivelFuerza = 2;
     if (sePresiono('Digit3')) nivelFuerza = 3;
     if (sePresiono('KeyF')) nivelFuerza = (nivelFuerza % 3) + 1;
+    if (sePresiono('KeyC')) camaraActual = siguienteCamara(camaraActual);
+    if (sePresiono('KeyV')) indicePaleta = (indicePaleta + 1) % PALETAS_TANQUE.length;
+    if (sePresiono('KeyL')) laser.alternar();
+    if (sePresiono('KeyM')) alternarMusica();
     if (sePresiono('KeyR')) reiniciarJuego();
 
-    // Actualizamos el árbol ANTES de disparar para que punta_canon tenga su matriz de este cuadro
+    actualizarDrones();
     sincronizarNodosTanque();
     raiz.actualizarMatrices();
 
@@ -348,25 +682,66 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     }
 
     actualizarBala(dt);
-    // Actualizar matriz de la bala en vuelo si se movió
     if (!balaDisponible) nodoBalaVuelo.actualizarMatrices();
 
-    // ─── Cámara temporal (en Etapa 3 implementamos las 3 cámaras con C) ───
+    laser.actualizar({
+      matrizPuntaCanon: nodoPuntaCanon.matrizMundo,
+      matrizPuntaLaser: nodoPuntaLaser.matrizMundo,
+      fuerza: FUERZAS[nivelFuerza],
+      gravedad: GRAVEDAD,
+      radioBala: RADIO_BALA,
+      radioObjetivo: RADIO_OBJETIVO,
+      mitadTerreno: MITAD_TERRENO,
+      objetivos: datosObjetivos,
+      obstaculos,
+      colorBase: paletaActual().neon,
+      reloj,
+      visible: !cayendo,
+    });
+
+    // ─── PASADA 1: Escena 3D ───
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
     const aspect = canvas.width / canvas.height;
-    const proj = mat4.create();
-    mat4.perspective(proj, Math.PI / 4, aspect, 0.1, 1000.0);
-    ff.setProjectionMatrix(proj);
+    mat4.perspective(proj3D, Math.PI / 4, aspect, 0.1, 1000.0);
+    ff.setProjectionMatrix(proj3D);
 
-    const view = mat4.create();
-    // Seguimiento básico detrás del tanque para poder probar WASD cómodamente
-    const camX = tanqueX + Math.sin(anguloCuerpo) * 14;
-    const camY = Math.max(2, tanqueY + 7);
-    const camZ = tanqueZ + Math.cos(anguloCuerpo) * 14;
-    mat4.lookAt(view, [camX, camY, camZ], [tanqueX, tanqueY + 1.5, tanqueZ], [0, 1, 0]);
-    ff.setViewMatrix(view);
+    calcularVistaCamara(
+      camaraActual,
+      { x: tanqueX, y: tanqueY, z: tanqueZ, anguloCuerpo },
+      nodoPuntaCanon.matrizMundo,
+      view3D,
+      posCamara,
+    );
+    ff.setViewMatrix(view3D);
 
-    // ─── Dibujo completo desde la raíz del árbol ───
     raiz.renderizar();
+
+    // ─── PASADA 2: Interfaz 2D (Cámara Ortográfica) ───
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    mat4.ortho(projHUD, 0, canvas.width, 0, canvas.height, -1, 1);
+    mat4.identity(viewHUD);
+    ff.setProjectionMatrix(projHUD);
+    ff.setViewMatrix(viewHUD);
+
+    const enPrimeraPersona = camaraActual === 'PRIMERA_PERSONA';
+
+    nodoMira.visible = enPrimeraPersona;
+    nodoMira.posicion[0] = canvas.width / 2;
+    nodoMira.posicion[1] = canvas.height / 2;
+
+    nodoFuerzaHUD.visible = enPrimeraPersona;
+    nodoFuerzaHUD.posicion[0] = canvas.width - 112;
+    nodoFuerzaHUD.posicion[1] = canvas.height - 56;
+
+    raizHUD.actualizarMatrices();
+    raizHUD.renderizar();
+
+    void puntaje;
+    void posCamara;
 
     finDeCuadro();
     requestAnimationFrame(loop);
