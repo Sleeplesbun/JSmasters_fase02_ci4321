@@ -3,8 +3,9 @@
 // obstáculos 3D con colisiones AABB, música de fondo (M) y puntero láser balístico (L).
 
 import { mat4, vec3 } from 'gl-matrix';
-import { ATTRIB, createFixedFunction, LIGHTING } from './vendor/ff/ff';
-import { buildPlane, buildBox, buildSphere, buildQuad, buildWedge } from './geometria';
+import { ATTRIB, createFixedFunction, LIGHTING, TEXTURE_2D } from './vendor/ff/ff';
+import { Geometry, buildPlane, buildBox, buildSphere, buildQuad, buildWedge } from './geometria';
+import { crearTexturaColor, usarTextura } from './texturas';
 import { teclado, iniciarControles, sePresiono, finDeCuadro } from './controles';
 import { NodoEscena } from './arbol';
 import { TipoCamara, siguienteCamara, calcularVistaCamara } from './camaras';
@@ -77,19 +78,27 @@ const PALETAS_TANQUE: PaletaTanque[] = [
   },
 ];
 
-function createVAO(gl: WebGL2RenderingContext, vertices: Float32Array, indices: Uint16Array) {
+function createVAO(gl: WebGL2RenderingContext, geom: Geometry) {
   const vao = gl.createVertexArray()!;
   gl.bindVertexArray(vao);
 
+  // Posiciones (x, y, z) → ATTRIB.POSITION
   const vBuffer = gl.createBuffer()!;
   gl.bindBuffer(gl.ARRAY_BUFFER, vBuffer);
-  gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+  gl.bufferData(gl.ARRAY_BUFFER, geom.vertices, gl.STATIC_DRAW);
   gl.enableVertexAttribArray(ATTRIB.POSITION);
   gl.vertexAttribPointer(ATTRIB.POSITION, 3, gl.FLOAT, false, 0, 0);
 
+  // Coordenadas de textura (s, t) → ATTRIB.UV. Van en un buffer aparte, sin intercalar.
+  const uvBuffer = gl.createBuffer()!;
+  gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, geom.uvs, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(ATTRIB.UV);
+  gl.vertexAttribPointer(ATTRIB.UV, 2, gl.FLOAT, false, 0, 0);
+
   const iBuffer = gl.createBuffer()!;
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, iBuffer);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.indices, gl.STATIC_DRAW);
 
   gl.bindVertexArray(null);
   return vao;
@@ -102,6 +111,9 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
 
   const ff = createFixedFunction(gl, { debug: true });
   ff.disable(LIGHTING);
+    // Texturizado siempre activo: lo que no tenga imagen usa una textura blanca de 1×1
+  ff.enable(TEXTURE_2D);
+  const texturaBlanca = crearTexturaColor(gl);
   gl.enable(gl.DEPTH_TEST);
   gl.clearColor(0.05, 0.06, 0.13, 1.0);
 
@@ -118,35 +130,41 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
 
   // ─── Geometrías en la GPU ───────────────────────────────────────────
   const planoGeom = buildPlane(MITAD_TERRENO * 2, MITAD_TERRENO * 2, 16);
-  const vaoSuelo = createVAO(gl, planoGeom.vertices, planoGeom.indices);
+   const vaoSuelo = createVAO(gl, planoGeom);
 
   const cajaGeom = buildBox(1, 1, 1);
-  const vaoCaja = createVAO(gl, cajaGeom.vertices, cajaGeom.indices);
+  const vaoCaja = createVAO(gl, cajaGeom);
 
   const cunaGeom = buildWedge(1, 1, 1);
-  const vaoCuna = createVAO(gl, cunaGeom.vertices, cunaGeom.indices);
+  const vaoCuna = createVAO(gl, cunaGeom);
 
   const esferaGeom = buildSphere(1, 20, 20);
-  const vaoEsfera = createVAO(gl, esferaGeom.vertices, esferaGeom.indices);
+  const vaoEsfera = createVAO(gl, esferaGeom);
 
   const quadGeom = buildQuad(1, 1);
-  const vaoQuad = createVAO(gl, quadGeom.vertices, quadGeom.indices);
+  const vaoQuad = createVAO(gl, quadGeom);
 
-  function crearDibujador(vao: WebGLVertexArrayObject, count: number, obtenerColor: () => ColorRGBA) {
+   function crearDibujador(
+    vao: WebGLVertexArrayObject,
+    count: number,
+    obtenerColor: () => ColorRGBA,
+    textura: WebGLTexture = texturaBlanca,
+  ) {
     return (matrizMundo: mat4) => {
       ff.setModelMatrix(matrizMundo);
       ff.setColor(obtenerColor());
+      usarTextura(gl, textura);
       gl.bindVertexArray(vao);
       ff.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
     };
   }
 
-  const dibujarCaja = (obtenerColor: () => ColorRGBA) =>
-    crearDibujador(vaoCaja, cajaGeom.indices.length, obtenerColor);
-  const dibujarCuna = (obtenerColor: () => ColorRGBA) =>
-    crearDibujador(vaoCuna, cunaGeom.indices.length, obtenerColor);
-  const dibujarEsfera = (obtenerColor: () => ColorRGBA) =>
-    crearDibujador(vaoEsfera, esferaGeom.indices.length, obtenerColor);
+  const dibujarCaja = (obtenerColor: () => ColorRGBA, textura?: WebGLTexture) =>
+    crearDibujador(vaoCaja, cajaGeom.indices.length, obtenerColor, textura);
+  const dibujarCuna = (obtenerColor: () => ColorRGBA, textura?: WebGLTexture) =>
+    crearDibujador(vaoCuna, cunaGeom.indices.length, obtenerColor, textura);
+  const dibujarEsfera = (obtenerColor: () => ColorRGBA, textura?: WebGLTexture) =>
+    crearDibujador(vaoEsfera, esferaGeom.indices.length, obtenerColor, textura);
 
   // ─── Estado del juego ───────────────────────────────────────────────
   let tanqueX = 0;
