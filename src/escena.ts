@@ -11,6 +11,8 @@ import urlSuelo from './assets/texturas/suelo.png';
 import urlMuro from './assets/texturas/muro.png';
 import urlCaja from './assets/texturas/caja.png';
 import urlFuente from './assets/fuentes/BoldPixels-white.png';
+import urlPalmera from './assets/texturas/palmera.png';
+import urlArbusto from './assets/texturas/arbusto.png';
 import { crearTextoHUD } from './texto';
 import { teclado, iniciarControles, sePresiono, finDeCuadro } from './controles';
 import { NodoEscena } from './arbol';
@@ -128,6 +130,9 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   // Atlas de la fuente: NEAREST para que los glifos de pixel art se vean nítidos y sin
   // mezclarse con la celda vecina. Sin repetición ni mipmaps.
   const texFuente = cargarTextura(gl, urlFuente, { filtro: gl.NEAREST });
+  // Sprites de los billboards: imágenes con fondo transparente (canal alfa)
+  const texPalmera = cargarTextura(gl, urlPalmera, { mipmaps: true });
+  const texArbusto = cargarTextura(gl, urlArbusto, { mipmaps: true });
 
   // Blanco: la FF calcula texel × color, así las texturas a color se ven tal cual
   const BLANCO: ColorRGBA = [1, 1, 1, 1];
@@ -423,6 +428,71 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   const mallaBalaReposo = nodoPuntaCanon.agregarHijo(new NodoEscena('bala_reposo'));
   mallaBalaReposo.escala = [RADIO_BALA, RADIO_BALA, RADIO_BALA];
   mallaBalaReposo.dibujar = dibujarEsfera(() => paletaActual().neon);
+
+
+  // ─── Billboards cilíndricos (decoración, sin colisión) ──────────────
+  // Van en un árbol aparte porque se dibujan en su propia pasada, después de todo lo opaco.
+  const raizBillboards = new NodoEscena('raiz_billboards');
+
+  interface Billboard {
+    nodo: NodoEscena;
+    x: number;
+    z: number;
+    distancia2: number; // distancia al cuadrado a la cámara, para ordenarlos
+  }
+  const billboards: Billboard[] = [];
+
+  const TIPOS_BILLBOARD = {
+    palmera: { ancho: 4.4, alto: 8.8, textura: texPalmera },
+    arbusto: { ancho: 2.6, alto: 1.95, textura: texArbusto },
+  };
+
+  const configuracionBillboards: { x: number; z: number; tipo: keyof typeof TIPOS_BILLBOARD }[] = [
+    // Palmeras de neón en las orillas del terreno
+    { x: -33, z: -33, tipo: 'palmera' }, { x: 33, z: -33, tipo: 'palmera' },
+    { x: -33, z: 33, tipo: 'palmera' },  { x: 33, z: 33, tipo: 'palmera' },
+    { x: -35, z: 0, tipo: 'palmera' },   { x: 35, z: 6, tipo: 'palmera' },
+    { x: 0, z: -35, tipo: 'palmera' },   { x: -9, z: 33, tipo: 'palmera' },
+    { x: 10, z: 34, tipo: 'palmera' },
+    // Algunas más adentro, para verlas de cerca
+    { x: -27, z: 12, tipo: 'palmera' }, { x: 28, z: -6, tipo: 'palmera' },
+    { x: -6, z: -27, tipo: 'palmera' },
+    // Arbustos junto a los muros
+    { x: -15, z: 8, tipo: 'arbusto' },   { x: 15, z: 2, tipo: 'arbusto' },
+    { x: -6, z: -11, tipo: 'arbusto' },  { x: 25, z: -14, tipo: 'arbusto' },
+    { x: -24, z: -12, tipo: 'arbusto' }, { x: -13, z: 25.5, tipo: 'arbusto' },
+    { x: 21, z: 24, tipo: 'arbusto' },   { x: 5, z: -12, tipo: 'arbusto' },
+  ];
+
+  configuracionBillboards.forEach((cfg, idx) => {
+    const tipo = TIPOS_BILLBOARD[cfg.tipo];
+    const nodo = raizBillboards.agregarHijo(new NodoEscena(`billboard_${cfg.tipo}_${idx}`));
+    // buildQuad está centrado en el origen: se sube medio alto para que la base toque el suelo
+    nodo.posicion = [cfg.x, tipo.alto / 2, cfg.z];
+    nodo.escala = [tipo.ancho, tipo.alto, 1];
+    nodo.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => BLANCO, tipo.textura);
+    billboards.push({ nodo, x: cfg.x, z: cfg.z, distancia2: 0 });
+  });
+
+  /**
+   * Entrada: la posición actual de la cámara (posCamara).
+   * Salida: ninguna.
+   * Qué hace: gira cada billboard SOLO en Y para que su cara (+Z del quad) mire a la cámara
+   * (por eso es cilíndrico: no se inclina hacia arriba ni hacia abajo) y los ordena del más
+   * lejano al más cercano, para que la transparencia se mezcle en el orden correcto.
+   */
+  function orientarBillboards(camara: vec3) {
+    for (const b of billboards) {
+      const dx = camara[0] - b.x;
+      const dz = camara[2] - b.z;
+      // Girar θ en Y lleva el eje +Z a (sen θ, 0, cos θ): con θ = atan2(dx, dz) apunta a la cámara
+      b.nodo.rotacion[1] = Math.atan2(dx, dz);
+      b.distancia2 = dx * dx + dz * dz;
+    }
+    billboards.sort((a, b) => b.distancia2 - a.distancia2);
+    raizBillboards.hijos = billboards.map((b) => b.nodo);
+    raizBillboards.actualizarMatrices();
+  }
 
   // ─── Árbol de Interfaz 2D (Cámara Ortográfica) ──────────────────────
   const raizHUD = new NodoEscena('raiz_hud');
@@ -826,6 +896,18 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
 
     raiz.renderizar();
 
+    
+    // ─── PASADA 1b: Billboards cilíndricos (transparentes) ───
+    // Van después de lo opaco: así los muros y el tanque ya están en el depth buffer y los
+    // tapan bien. Con depthMask(false) las zonas transparentes de un billboard no "borran"
+    // lo que queda detrás; por eso además se dibujan del más lejano al más cercano.
+    orientarBillboards(posCamara);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    raizBillboards.renderizar();
+    gl.depthMask(true);
+    
     // ─── PASADA 2: Interfaz 2D (Cámara Ortográfica) ───
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
@@ -888,7 +970,7 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     etiquetaPuntaje.nodo.posicion[1] = cabeEnFila()
       ? superiorHUD
       : superiorHUD - etiquetaCamara.alto - SEPARACION_HUD;
-      
+
     raizHUD.actualizarMatrices();
     raizHUD.renderizar();
 
