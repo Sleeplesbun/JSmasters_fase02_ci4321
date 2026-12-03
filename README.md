@@ -50,4 +50,4 @@ Si el tanque sale del terreno, cae por gravedad y el juego se reinicia.
 - **FixedFunction v1.2**: módulo del curso, del repositorio [computer-graphics-usb](https://github.com/jorge-codes/computer-graphics-usb).
 - **Fuente**: *BoldPixels Font by Yūki (@YukiPixels)*, licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Disponible en [yukipixels.itch.io/boldpixels](https://yukipixels.itch.io/boldpixels).
 - **Texturas y sprites** (suelo, muros, cajas, blindaje, palmeras, arbustos y cielo): creados por el equipo con el script `herramientas/generar_texturas.py` (Python, NumPy y Pillow). Para volver a generarlas: `python herramientas/generar_texturas.py src/assets/texturas`.
-- **Música** (`public/audio/arasaka.mp3`): COMPLETAR con el nombre de la canción, el autor y el enlace.
+- **Música** (`public/audio/arasaka.mp3`): 
