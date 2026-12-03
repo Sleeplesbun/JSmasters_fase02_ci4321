@@ -13,6 +13,8 @@ import urlCaja from './assets/texturas/caja.png';
 import urlFuente from './assets/fuentes/BoldPixels-white.png';
 import urlPalmera from './assets/texturas/palmera.png';
 import urlArbusto from './assets/texturas/arbusto.png';
+import urlCieloLados from './assets/texturas/cielo_lados.png';
+import urlCieloArriba from './assets/texturas/cielo_arriba.png';
 import { crearTextoHUD } from './texto';
 import { teclado, iniciarControles, sePresiono, finDeCuadro } from './controles';
 import { NodoEscena } from './arbol';
@@ -133,6 +135,9 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   // Sprites de los billboards: imágenes con fondo transparente (canal alfa)
   const texPalmera = cargarTextura(gl, urlPalmera, { mipmaps: true });
   const texArbusto = cargarTextura(gl, urlArbusto, { mipmaps: true });
+  // Skybox: una imagen para los 4 lados (empata en horizontal) y otra para la tapa de arriba
+  const texCieloLados = cargarTextura(gl, urlCieloLados, { mipmaps: true });
+  const texCieloArriba = cargarTextura(gl, urlCieloArriba, { mipmaps: true });
 
   // Blanco: la FF calcula texel × color, así las texturas a color se ven tal cual
   const BLANCO: ColorRGBA = [1, 1, 1, 1];
@@ -429,6 +434,26 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   mallaBalaReposo.escala = [RADIO_BALA, RADIO_BALA, RADIO_BALA];
   mallaBalaReposo.dibujar = dibujarEsfera(() => paletaActual().neon);
 
+  // ─── Skybox (cubo que sigue a la cámara) ────────────────────────────
+  // Es un árbol aparte de un solo nodo: se dibuja primero, antes que el resto de la escena.
+  // Usa la misma caja unitaria (cajaGeom) escalada; queda a ±400 de la cámara, dentro del plano
+  // lejano de la proyección (1000), así que nunca se recorta.
+  const TAMANO_SKYBOX = 800;
+  const nodoSkybox = new NodoEscena('skybox');
+  nodoSkybox.escala = [TAMANO_SKYBOX, TAMANO_SKYBOX, TAMANO_SKYBOX];
+  nodoSkybox.dibujar = (matrizMundo: mat4) => {
+    ff.setModelMatrix(matrizMundo);
+    ff.setColor(BLANCO);
+    gl.bindVertexArray(vaoCaja);
+    // En buildBox las caras van en orden: frente, atrás, izquierda, derecha, arriba y abajo,
+    // con 6 índices cada una. Los 4 lados son los primeros 24 índices.
+    usarTextura(gl, texCieloLados);
+    ff.drawElements(gl.TRIANGLES, 24, gl.UNSIGNED_SHORT, 0);
+    // La tapa son los 6 índices siguientes: empiezan en el byte 24 × 2 (cada índice ocupa 2 bytes).
+    // La cara de abajo no se dibuja: siempre la tapa el suelo.
+    usarTextura(gl, texCieloArriba);
+    ff.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 24 * 2);
+  };
 
   // ─── Billboards cilíndricos (decoración, sin colisión) ──────────────
   // Van en un árbol aparte porque se dibujan en su propia pasada, después de todo lo opaco.
@@ -894,6 +919,16 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     );
     ff.setViewMatrix(view3D);
 
+    // ─── PASADA 0: Skybox ───
+    // El cubo se centra en la cámara en cada cuadro: al moverse, el cielo parece infinitamente
+    // lejano (no se acerca nunca). Con depthMask(false) no escribe profundidad, así que todo lo
+    // que se dibuja después queda por delante aunque el cubo esté "más cerca" en el depth buffer.
+    nodoSkybox.posicion = [posCamara[0], posCamara[1], posCamara[2]];
+    nodoSkybox.actualizarMatrices();
+    gl.depthMask(false);
+    nodoSkybox.renderizar();
+    gl.depthMask(true);
+    
     raiz.renderizar();
 
     
@@ -907,7 +942,7 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     gl.depthMask(false);
     raizBillboards.renderizar();
     gl.depthMask(true);
-    
+
     // ─── PASADA 2: Interfaz 2D (Cámara Ortográfica) ───
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
