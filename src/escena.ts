@@ -10,9 +10,11 @@ import { crearTexturaColor, cargarTextura, usarTextura } from './texturas';
 import urlSuelo from './assets/texturas/suelo.png';
 import urlMuro from './assets/texturas/muro.png';
 import urlCaja from './assets/texturas/caja.png';
+import urlFuente from './assets/fuentes/BoldPixels-white.png';
+import { crearTextoHUD } from './texto';
 import { teclado, iniciarControles, sePresiono, finDeCuadro } from './controles';
 import { NodoEscena } from './arbol';
-import { TipoCamara, siguienteCamara, calcularVistaCamara } from './camaras';
+import { TipoCamara, NOMBRE_CAMARA, siguienteCamara, calcularVistaCamara } from './camaras';
 import { AABB, crearAABB, colisionAABB, colisionEsferaAABB } from './colisiones';
 import { iniciarMusica, alternarMusica } from './audio';
 import { crearSistemaLaser } from './laser';
@@ -123,6 +125,9 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   const texSuelo = cargarTextura(gl, urlSuelo, { repetir: true, mipmaps: true });
   const texMuro = cargarTextura(gl, urlMuro, { repetir: true, mipmaps: true });
   const texCaja = cargarTextura(gl, urlCaja, { mipmaps: true });
+  // Atlas de la fuente: NEAREST para que los glifos de pixel art se vean nítidos y sin
+  // mezclarse con la celda vecina. Sin repetición ni mipmaps.
+  const texFuente = cargarTextura(gl, urlFuente, { filtro: gl.NEAREST });
 
   // Blanco: la FF calcula texel × color, así las texturas a color se ven tal cual
   const BLANCO: ColorRGBA = [1, 1, 1, 1];
@@ -490,6 +495,68 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     );
   }
 
+    // ─── Etiquetas de texto de la interfaz (font mapping) ───────────────
+  const MARGEN_HUD = 20; // separación de los bordes de la pantalla, en píxeles
+  const RELLENO_HUD = 10; // espacio entre el texto y el borde de su panel
+  const ANCHO_ACENTO_HUD = 4;
+  const COLOR_PANEL_HUD: ColorRGBA = [0.04, 0.05, 0.11, 0.72];
+
+  /**
+   * Entrada: nombre del nodo, escala entera del texto, color del texto y color del acento de neón.
+   * Salida: la etiqueta, con su nodo (para posicionarla) y la función actualizar(texto).
+   * Qué hace: arma un subárbol de la interfaz con panel translúcido, barra de acento a la izquierda,
+   * línea inferior y el texto. La posición del nodo es la esquina superior izquierda del panel.
+   * Al cambiar el texto, el panel se ajusta a su ancho.
+   */
+  function crearEtiquetaHUD(nombre: string, escala: number, colorTexto: ColorRGBA, colorAcento: ColorRGBA) {
+    const nodo = raizHUD.agregarHijo(new NodoEscena(nombre));
+
+    // Los hijos se dibujan en orden: primero el panel, encima el acento y al final el texto
+    const fondo = nodo.agregarHijo(new NodoEscena(`${nombre}_fondo`));
+    fondo.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => COLOR_PANEL_HUD);
+    const acento = nodo.agregarHijo(new NodoEscena(`${nombre}_acento`));
+    acento.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => colorAcento);
+    const lineaInferior = nodo.agregarHijo(new NodoEscena(`${nombre}_linea`));
+    lineaInferior.dibujar = crearDibujador(vaoQuad, quadGeom.indices.length, () => colorAcento);
+
+    const texto = crearTextoHUD(gl, ff, texFuente, escala, () => colorTexto);
+    const nodoTexto = nodo.agregarHijo(new NodoEscena(`${nombre}_texto`));
+    nodoTexto.posicion = [ANCHO_ACENTO_HUD + RELLENO_HUD, -RELLENO_HUD, 0];
+    nodoTexto.dibujar = texto.dibujar;
+
+    let ancho = 0;
+    let alto = 0;
+
+    function actualizar(contenido: string) {
+      texto.setTexto(contenido);
+      ancho = ANCHO_ACENTO_HUD + texto.ancho + 2 * RELLENO_HUD;
+      alto = texto.alto + 2 * RELLENO_HUD;
+      // buildQuad está centrado en el origen: se desplaza medio tamaño para que crezca hacia
+      // la derecha y hacia abajo desde la esquina superior izquierda
+      fondo.posicion = [ancho / 2, -alto / 2, 0];
+      fondo.escala = [ancho, alto, 1];
+      acento.posicion = [ANCHO_ACENTO_HUD / 2, -alto / 2, 0];
+      acento.escala = [ANCHO_ACENTO_HUD, alto, 1];
+      lineaInferior.posicion = [ancho / 2, -alto + 1, 0];
+      lineaInferior.escala = [ancho, 2, 1];
+    }
+
+    return {
+      nodo,
+      actualizar,
+      get ancho() { return ancho; },
+      get alto() { return alto; },
+    };
+  }
+
+  const COLOR_CIAN_HUD: ColorRGBA = [0.0, 0.94, 1.0, 1.0];
+  const COLOR_AMARILLO_HUD: ColorRGBA = [0.98, 0.92, 0.06, 1.0];
+  const COLOR_MAGENTA_HUD: ColorRGBA = [1.0, 0.1, 0.55, 1.0];
+
+  const etiquetaCamara = crearEtiquetaHUD('hud_camara', 2, COLOR_CIAN_HUD, COLOR_CIAN_HUD);
+  const etiquetaPuntaje = crearEtiquetaHUD('hud_puntaje', 3, COLOR_AMARILLO_HUD, COLOR_MAGENTA_HUD);
+  const etiquetaFuerza = crearEtiquetaHUD('hud_fuerza', 2, COLOR_AMARILLO_HUD, COLOR_AMARILLO_HUD);
+
   // ─── Matrices reutilizables ─────────────────────────────────────────
   const proj3D = mat4.create();
   const view3D = mat4.create();
@@ -770,15 +837,29 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     nodoMira.posicion[0] = canvas.width / 2;
     nodoMira.posicion[1] = canvas.height / 2;
 
-    nodoFuerzaHUD.visible = enPrimeraPersona;
-    nodoFuerzaHUD.posicion[0] = canvas.width - 112;
-    nodoFuerzaHUD.posicion[1] = canvas.height - 56;
+    // Textos del cuadro: setTexto solo toca la GPU cuando el contenido cambia
+    etiquetaCamara.actualizar(NOMBRE_CAMARA[camaraActual]);
+    etiquetaPuntaje.actualizar(`PUNTOS ${String(puntaje).padStart(5, '0')}`);
+    etiquetaFuerza.actualizar(`FUERZA ${nivelFuerza}/3`);
+
+    // Posiciones en píxeles enteros para que los glifos no se vean borrosos.
+    // Superior izquierda: cámara actual
+    etiquetaCamara.nodo.posicion[0] = MARGEN_HUD;
+    etiquetaCamara.nodo.posicion[1] = canvas.height - MARGEN_HUD;
+    // Superior central: puntaje
+    etiquetaPuntaje.nodo.posicion[0] = Math.round((canvas.width - etiquetaPuntaje.ancho) / 2);
+    etiquetaPuntaje.nodo.posicion[1] = canvas.height - MARGEN_HUD;
+    // Superior derecha: etiqueta de fuerza y, debajo, el panel de barras (siempre visible)
+    etiquetaFuerza.nodo.posicion[0] = canvas.width - MARGEN_HUD - etiquetaFuerza.ancho;
+    etiquetaFuerza.nodo.posicion[1] = canvas.height - MARGEN_HUD;
+    // nodoFuerzaHUD se posiciona por su centro: mide 176×66 y el acento sobresale 2 px a la izquierda
+    nodoFuerzaHUD.posicion[0] = canvas.width - MARGEN_HUD - 88;
+    nodoFuerzaHUD.posicion[1] = canvas.height - MARGEN_HUD - etiquetaFuerza.alto - 8 - 33;
 
     raizHUD.actualizarMatrices();
     raizHUD.renderizar();
 
-    void puntaje;
-    void posCamara;
+    void posCamara; // se usa en el paso 4 (billboards)
 
     finDeCuadro();
     requestAnimationFrame(loop);
