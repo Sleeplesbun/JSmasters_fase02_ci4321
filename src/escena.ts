@@ -15,6 +15,7 @@ import urlPalmera from './assets/texturas/palmera.png';
 import urlArbusto from './assets/texturas/arbusto.png';
 import urlCieloLados from './assets/texturas/cielo_lados.png';
 import urlCieloArriba from './assets/texturas/cielo_arriba.png';
+import urlBlindaje from './assets/texturas/blindaje.png';
 import { crearTextoHUD } from './texto';
 import { teclado, iniciarControles, sePresiono, finDeCuadro } from './controles';
 import { NodoEscena } from './arbol';
@@ -138,6 +139,8 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
   // Skybox: una imagen para los 4 lados (empata en horizontal) y otra para la tapa de arriba
   const texCieloLados = cargarTextura(gl, urlCieloLados, { mipmaps: true });
   const texCieloArriba = cargarTextura(gl, urlCieloArriba, { mipmaps: true });
+  // Textura NEUTRA del tanque (escala de grises): el color lo pone la paleta, que cambia con V
+  const texBlindaje = cargarTextura(gl, urlBlindaje, { mipmaps: true });
 
   // Blanco: la FF calcula texel × color, así las texturas a color se ven tal cual
   const BLANCO: ColorRGBA = [1, 1, 1, 1];
@@ -342,7 +345,18 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     n.posicion = pos;
     n.escala = esc;
     n.rotacion = rot;
-    n.dibujar = forma === 'caja' ? dibujarCaja(obtenerColor) : dibujarCuna(obtenerColor);
+
+    // Las piezas de carrocería (colores primario y secundario de la paleta) llevan la textura
+    // neutra de blindaje; las de neón, propulsores y acentos quedan lisas para que sigan brillando.
+    // Se reconoce comparando el color que devuelve la pieza con los de la paleta actual: los
+    // obtenerColor devuelven el mismo arreglo de la paleta, así que basta comparar referencias.
+    const p = paletaActual();
+    const color = obtenerColor();
+    const esCarroceria = color === p.primario || color === p.primarioClaro
+      || color === p.primarioOscuro || color === p.secundario;
+    const textura = esCarroceria ? texBlindaje : undefined;
+
+    n.dibujar = forma === 'caja' ? dibujarCaja(obtenerColor, textura) : dibujarCuna(obtenerColor, textura);
     return n;
   }
 
@@ -928,7 +942,7 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     gl.depthMask(false);
     nodoSkybox.renderizar();
     gl.depthMask(true);
-    
+
     raiz.renderizar();
 
     
