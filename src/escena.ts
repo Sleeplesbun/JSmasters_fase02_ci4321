@@ -1,6 +1,7 @@
 // src/escena.ts
-// Fase 2: Hovertank low-poly, paletas con V, 3 cámaras con C, HUD 2D ortográfico,
-// obstáculos 3D con colisiones AABB, música de fondo (M) y puntero láser balístico (L).
+// Fase 2: Hovertank low-poly, paletas con V sobre textura neutra, 3 cámaras con C, HUD 2D
+// ortográfico con font mapping, obstáculos 3D texturizados con colisiones AABB, billboards
+// cilíndricos, skybox, música de fondo (M) y puntero láser balístico (L).
 
 import { mat4, vec3 } from 'gl-matrix';
 import { ATTRIB, createFixedFunction, LIGHTING, TEXTURE_2D } from './vendor/ff/ff';
@@ -915,6 +916,7 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
       colorBase: paletaActual().neon,
       reloj,
       visible: !cayendo,
+      primeraPersona: camaraActual === 'PRIMERA_PERSONA',
     });
 
     // ─── PASADA 1: Escena 3D ───
@@ -1022,8 +1024,6 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
 
     raizHUD.actualizarMatrices();
     raizHUD.renderizar();
-
-    void posCamara; // se usa en el paso 4 (billboards)
 
     finDeCuadro();
     requestAnimationFrame(loop);

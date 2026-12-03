@@ -11,7 +11,7 @@ export const ORDEN_CAMARAS: TipoCamara[] = [
   'PRIMERA_PERSONA',
 ];
 
-// Etiquetas listas para el HUD con font mapping en la Etapa 5
+// Nombre de cada cámara, tal como se muestra en la interfaz (font mapping)
 export const NOMBRE_CAMARA: Record<TipoCamara, string> = {
   TERCERA_PERSONA: 'CAM: 3RA PERSONA',
   CENITAL: 'CAM: CENITAL',

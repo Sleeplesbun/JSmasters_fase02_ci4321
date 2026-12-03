@@ -33,7 +33,13 @@ export interface DatosLaserFrame {
   colorBase: ColorRGBA;
   reloj: number;
   visible: boolean;
+  // En primera persona la cámara está en la punta del cañón: el haz sale desde ahí (no desde
+  // el emisor coaxial, que queda detrás de la cámara) y se oculta el tramo pegado al lente
+  primeraPersona: boolean;
 }
+
+// Distancia a la cámara por debajo de la cual no se dibujan segmentos en primera persona
+const DISTANCIA_MIN_PRIMERA_PERSONA = 4;
 
 type TipoImpacto = 'NINGUNO' | 'SUELO' | 'MURO' | 'DESTRUCTIBLE' | 'OBJETIVO';
 
@@ -115,7 +121,11 @@ export function crearSistemaLaser(
 
     // Posición del emisor en la punta del tubo coaxial
     mat4.getTranslation(pEmisor, datos.matrizPuntaLaser);
-    vec3.subtract(offsetEmisor, pEmisor, p0);
+    if (datos.primeraPersona) {
+      vec3.zero(offsetEmisor); // el haz arranca en la punta del cañón, justo en la mira
+    } else {
+      vec3.subtract(offsetEmisor, pEmisor, p0);
+    }
 
     // 2. Simular vuelo para hallar el tiempo y tipo de impacto exactos
     const DT_SIM = 1 / 60;
@@ -206,6 +216,12 @@ export function crearSistemaLaser(
       const largo = Math.hypot(dx, dy, dz);
 
       if (largo < 0.001) {
+        seg.visible = false;
+        continue;
+      }
+
+      // En primera persona, un segmento a centímetros del lente cubriría media pantalla
+      if (datos.primeraPersona && vec3.distance(posB, p0) < DISTANCIA_MIN_PRIMERA_PERSONA) {
         seg.visible = false;
         continue;
       }
