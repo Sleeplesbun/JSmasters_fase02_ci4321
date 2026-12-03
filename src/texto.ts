@@ -54,6 +54,8 @@ function uvGlifo(codigo: number): [number, number, number, number] {
 export interface TextoHUD {
   /** Cambia el texto. Solo vuelve a subir los buffers a la GPU si el texto es distinto. */
   setTexto(texto: string): void;
+  /** Cambia la escala entera del texto. Solo reconstruye la malla si la escala es distinta. */
+  setEscala(escala: number): void;
   /** Ancho del texto actual en píxeles de pantalla (sirve para centrar o alinear a la derecha). */
   readonly ancho: number;
   /** Alto del texto en píxeles de pantalla. */
@@ -77,9 +79,16 @@ export function crearTextoHUD(
   escala: number,
   obtenerColor: () => RGBA,
 ): TextoHUD {
-  const anchoGlifo = CELDA_W * escala;
-  const altoGlifo = CELDA_H * escala;
-  const avance = (CELDA_W + ESPACIADO) * escala; // distancia de un glifo al siguiente
+  // Medidas en pantalla: dependen de la escala, por eso se recalculan si esta cambia
+  let anchoGlifo = 0;
+  let altoGlifo = 0;
+  let avance = 0; // distancia de un glifo al siguiente
+  function calcularMedidas(): void {
+    anchoGlifo = CELDA_W * escala;
+    altoGlifo = CELDA_H * escala;
+    avance = (CELDA_W + ESPACIADO) * escala;
+  }
+  calcularMedidas();
 
   const bufferVertices = gl.createBuffer()!;
   const bufferIndices = gl.createBuffer()!;
@@ -138,6 +147,16 @@ export function crearTextoHUD(
     ancho = texto.length > 0 ? texto.length * avance - ESPACIADO * escala : 0;
   }
 
+  function setEscala(nuevaEscala: number): void {
+    if (nuevaEscala === escala) return;
+    escala = nuevaEscala;
+    calcularMedidas();
+    // Se fuerza a reconstruir la malla del texto actual con las nuevas medidas
+    const texto = textoActual;
+    textoActual = null;
+    if (texto !== null) setTexto(texto);
+  }
+
   function dibujar(matrizMundo: mat4): void {
     if (cantidadIndices === 0) return;
     ff.setModelMatrix(matrizMundo);
@@ -149,8 +168,9 @@ export function crearTextoHUD(
 
   return {
     setTexto,
+    setEscala,
     get ancho() { return ancho; },
-    alto: altoGlifo,
+    get alto() { return altoGlifo; },
     dibujar,
   };
 }

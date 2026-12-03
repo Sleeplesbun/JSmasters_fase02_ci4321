@@ -497,6 +497,9 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
 
     // ─── Etiquetas de texto de la interfaz (font mapping) ───────────────
   const MARGEN_HUD = 20; // separación de los bordes de la pantalla, en píxeles
+  const SEPARACION_HUD = 12; // espacio mínimo entre dos etiquetas
+  // Por debajo de este ancho de ventana, la interfaz se dibuja a la mitad de tamaño
+  const ANCHO_MINIMO_HUD = 940;
   const RELLENO_HUD = 10; // espacio entre el texto y el borde de su panel
   const ANCHO_ACENTO_HUD = 4;
   const COLOR_PANEL_HUD: ColorRGBA = [0.04, 0.05, 0.11, 0.72];
@@ -544,6 +547,8 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     return {
       nodo,
       actualizar,
+      // Cambia el tamaño del texto; el panel se reajusta en el siguiente actualizar()
+      setEscala: (e: number) => texto.setEscala(e),
       get ancho() { return ancho; },
       get alto() { return alto; },
     };
@@ -837,25 +842,53 @@ export function iniciarJuego(canvas: HTMLCanvasElement) {
     nodoMira.posicion[0] = canvas.width / 2;
     nodoMira.posicion[1] = canvas.height / 2;
 
-    // Textos del cuadro: setTexto solo toca la GPU cuando el contenido cambia
+    // ─── Interfaz adaptable al ancho de la ventana ───
+    // Escala base: 2 en ventanas normales y 1 (mitad de tamaño) en ventanas angostas
+    const escalaHUD = canvas.width < ANCHO_MINIMO_HUD ? 1 : 2;
+    const superiorHUD = canvas.height - MARGEN_HUD; // borde superior de la fila de etiquetas
+
+    // Textos del cuadro: setTexto/setEscala solo tocan la GPU cuando algo cambia
+    etiquetaCamara.setEscala(escalaHUD);
     etiquetaCamara.actualizar(NOMBRE_CAMARA[camaraActual]);
-    etiquetaPuntaje.actualizar(`PUNTOS ${String(puntaje).padStart(5, '0')}`);
+    etiquetaFuerza.setEscala(escalaHUD);
     etiquetaFuerza.actualizar(`FUERZA ${nivelFuerza}/3`);
 
-    // Posiciones en píxeles enteros para que los glifos no se vean borrosos.
     // Superior izquierda: cámara actual
     etiquetaCamara.nodo.posicion[0] = MARGEN_HUD;
-    etiquetaCamara.nodo.posicion[1] = canvas.height - MARGEN_HUD;
-    // Superior central: puntaje
-    etiquetaPuntaje.nodo.posicion[0] = Math.round((canvas.width - etiquetaPuntaje.ancho) / 2);
-    etiquetaPuntaje.nodo.posicion[1] = canvas.height - MARGEN_HUD;
-    // Superior derecha: etiqueta de fuerza y, debajo, el panel de barras (siempre visible)
+    etiquetaCamara.nodo.posicion[1] = superiorHUD;
+    // Superior derecha: etiqueta de fuerza
     etiquetaFuerza.nodo.posicion[0] = canvas.width - MARGEN_HUD - etiquetaFuerza.ancho;
-    etiquetaFuerza.nodo.posicion[1] = canvas.height - MARGEN_HUD;
-    // nodoFuerzaHUD se posiciona por su centro: mide 176×66 y el acento sobresale 2 px a la izquierda
-    nodoFuerzaHUD.posicion[0] = canvas.width - MARGEN_HUD - 88;
-    nodoFuerzaHUD.posicion[1] = canvas.height - MARGEN_HUD - etiquetaFuerza.alto - 8 - 33;
+    etiquetaFuerza.nodo.posicion[1] = superiorHUD;
 
+    // Debajo de la etiqueta de fuerza, el panel de barras (siempre visible). Se escala el nodo
+    // padre y, por la jerarquía, sus hijos (fondo, bordes y barras) se escalan con él.
+    // El panel mide 176×66 a escala 1 del nodo y se posiciona por su centro.
+    const escalaPanelFuerza = escalaHUD / 2;
+    nodoFuerzaHUD.escala = [escalaPanelFuerza, escalaPanelFuerza, 1];
+    nodoFuerzaHUD.posicion[0] = canvas.width - MARGEN_HUD - 88 * escalaPanelFuerza;
+    nodoFuerzaHUD.posicion[1] = superiorHUD - etiquetaFuerza.alto - 8 - 33 * escalaPanelFuerza;
+
+    // Superior central: puntaje. Hueco libre entre la etiqueta de la cámara y la de fuerza
+    const textoPuntaje = `PUNTOS ${String(puntaje).padStart(5, '0')}`;
+    const libreIzq = MARGEN_HUD + etiquetaCamara.ancho + SEPARACION_HUD;
+    const libreDer = canvas.width - MARGEN_HUD - etiquetaFuerza.ancho - SEPARACION_HUD;
+    const cabeEnFila = () => {
+      const x = Math.round((canvas.width - etiquetaPuntaje.ancho) / 2);
+      return x >= libreIzq && x + etiquetaPuntaje.ancho <= libreDer;
+    };
+    // Primero se intenta más grande que el resto; si no cabe en el hueco, a la escala base
+    etiquetaPuntaje.setEscala(escalaHUD + 1);
+    etiquetaPuntaje.actualizar(textoPuntaje);
+    if (!cabeEnFila()) {
+      etiquetaPuntaje.setEscala(escalaHUD);
+      etiquetaPuntaje.actualizar(textoPuntaje);
+    }
+    // Si ni así cabe, baja a una segunda fila, centrado debajo de la etiqueta de la cámara
+    etiquetaPuntaje.nodo.posicion[0] = Math.round((canvas.width - etiquetaPuntaje.ancho) / 2);
+    etiquetaPuntaje.nodo.posicion[1] = cabeEnFila()
+      ? superiorHUD
+      : superiorHUD - etiquetaCamara.alto - SEPARACION_HUD;
+      
     raizHUD.actualizarMatrices();
     raizHUD.renderizar();
 
